@@ -255,9 +255,11 @@ def decision_block(p: dict, dec: dict) -> str:
 def decision_form(p: dict, dec: dict, here: str, nxt: str) -> str:
     if status_of(dec) == "applied":
         return '<div class="panel"><p class="muted">Already applied to the CRM. Decisions on applied items cannot be changed here.</p></div>'
-    sel = dec.get("resolution")
+    sel = dec.get("decision") or ""
+    checked = lambda v: " checked" if sel == v else ""  # noqa: E731
     radios = "".join(
-        f'<label class="radio"><input type="radio" name="resolution" value="{esc(o["code"])}"{" checked" if o["code"] == sel else ""}>{esc(o["label"])}</label>'
+        f'<label class="radio"><input type="radio" name="resolution" value="{esc(o["code"])}"'
+        f'{" checked" if o["code"] == dec.get("resolution") else ""}>{esc(o["label"])}</label>'
         for o in options_for(p["kind"]))
     corr_vals = dec.get("edits") or {}
     corr_inputs = "".join(
@@ -265,21 +267,30 @@ def decision_form(p: dict, dec: dict, here: str, nxt: str) -> str:
         f'<input type="text" name="{esc(k)}" value="{esc(corr_vals.get(k, ""))}"></div>'
         for k in EDITABLE_FIELDS)
     note = esc(dec.get("reviewer_note", ""))
-    return (f'<h2>Decide</h2><form method="post" action="/save" class="panel">'
+    reject_box_style = "block" if sel == "rejected" else "none"
+    return ('<h2>Decide</h2><form method="post" action="/save" class="panel" id="decide">'
             f'<input type="hidden" name="key" value="{esc(p["key"])}">'
             f'<input type="hidden" name="here" value="{esc(here)}">'
             f'<input type="hidden" name="next" value="{esc(nxt)}">'
-            '<h3>Accept</h3>'
-            '<p class="small">Applies the proposed change above. If you type a value under Corrections, it replaces the proposed value.</p>'
-            '<button name="decision" value="approved">Accept as proposed</button>'
-            '<h3>Reject and record what is correct</h3>'
-            '<p class="small">Rejecting needs one option, a note, and any values the option asks for.</p>'
+            f'<label class="radio"><input type="radio" name="decision" value="approved"{checked("approved")}>'
+            'Accept as proposed</label>'
+            f'<label class="radio"><input type="radio" name="decision" value="rejected"{checked("rejected")}>'
+            'Reject</label>'
+            f'<div id="rejectbox" style="display:{reject_box_style}">'
+            '<h3>What is correct instead?</h3>'
             f'{radios}'
-            f'<h3>Note (required)</h3><textarea name="reviewer_note" placeholder="What is correct, and the next step">{note}</textarea>'
-            f'<h3>Corrections</h3><p class="small">Fill in only the values you need. Blank means no change.</p>'
+            '<h3>Note (required for rejections)</h3>'
+            f'<textarea name="reviewer_note" placeholder="What is correct, and the next step">{note}</textarea>'
+            '<h3>Corrections</h3><p class="small">Fill in only the values the chosen option needs. Blank means no change.</p>'
             f'<div class="grid2">{corr_inputs}</div>'
-            '<div style="margin-top:16px"><button class="danger" name="decision" value="rejected">Reject and record correction</button></div>'
+            '</div>'
+            '<div style="margin-top:16px"><button>Save decision</button></div>'
             '</form>'
+            '<script>(function(){var f=document.getElementById("decide");if(!f)return;'
+            'var box=document.getElementById("rejectbox");'
+            'function sync(){var r=f.querySelector("input[name=decision][value=rejected]");'
+            'box.style.display=(r&&r.checked)?"block":"none";}'
+            'f.addEventListener("change",sync);sync();})();</script>'
             f'<form method="post" action="/save" style="margin-top:-8px">'
             f'<input type="hidden" name="key" value="{esc(p["key"])}"><input type="hidden" name="here" value="{esc(here)}">'
             f'<input type="hidden" name="next" value="{esc(here)}">'
@@ -438,6 +449,10 @@ class Handler(BaseHTTPRequestHandler):
             decision = g("decision")
             here, nxt = g("here") or "/wizard", g("next") or "/wizard"
             props = {p["key"]: p for p in load_proposals()}
+            if key in props and decision == "" :
+                sep = "&" if "?" in here else "?"
+                self._redirect(f"{here}{sep}err={quote('Choose Accept or Reject first.')}")
+                return
             if key not in props or decision not in ("approved", "rejected", "clear"):
                 self._send(400, "<p>unknown proposal or decision</p>")
                 return
@@ -452,7 +467,8 @@ class Handler(BaseHTTPRequestHandler):
                 save_decisions(d)
                 self._redirect(here)
                 return
-            edits = {k: form[k][0].strip() for k in EDITABLE_FIELDS if k in form and form[k][0].strip()}
+            # Accepting takes no note or corrections; only rejections record them.
+            edits = {k: form[k][0].strip() for k in EDITABLE_FIELDS if k in form and form[k][0].strip()} if decision == "rejected" else {}
             new = {"edits": edits, "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
             if decision == "rejected":
                 code, note = g("resolution"), g("reviewer_note").strip()
