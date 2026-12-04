@@ -15,20 +15,13 @@ import sys
 
 from bh_common import (PROPOSALS, create_account, get_account, load_decisions,
                        patch_account, save_decisions)
+from resolutions import resolve
 
 ALL: dict = {}
 
 
 def now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-
-
-def effective(p: dict, dec: dict) -> dict:
-    """Proposal with the reviewer's edits laid over the proposed changes."""
-    edits = dec.get("edits") or {}
-    if not edits:
-        return p
-    return {**p, "changes": {**(p.get("changes") or {}), **edits}}
 
 
 def label_of(p: dict) -> str:
@@ -82,6 +75,8 @@ def apply_one(p: dict, dec: dict, dry: bool) -> tuple[str, list[dict]]:
     if any(isinstance(v, str) and v.startswith("PENDING") for v in fields.values()):
         raise RuntimeError("placeholder value in changes; refusing to write")
     if not fields:
+        if p["kind"] == "resolved":
+            return "recorded, no CRM change: " + p.get("resolution_label", ""), []
         return "no field changes", []
     acct = get_account(p["account_id"])
     rows = [{"field": k, "old": acct.get(k), "new": v} for k, v in fields.items()]
@@ -100,19 +95,26 @@ def run(dry: bool) -> tuple[list[dict], dict]:
     results: list[dict] = []
     counts = {"applied": 0, "failed": 0, "skipped": 0, "planned": 0}
     for key, dec in list(ALL.items()):
-        if dec.get("decision") != "approved":
+        if dec.get("decision") not in ("approved", "rejected"):
+            continue
+        if dec.get("decision") == "rejected" and not dec.get("resolution"):
+            counts["skipped"] += 1  # needs a correction in the review UI first
             continue
         if dec.get("applied_at"):
             counts["skipped"] += 1
             continue
         p = proposals.get(key)
+        if p is not None and p["kind"] == "confident":
+            # confident matches are not shown for review; ignore any old decision on them
+            counts["skipped"] += 1
+            continue
         if p is None:
             dec["result"] = "stale: proposal no longer produced; re-review"
             counts["skipped"] += 1
             continue
-        p = effective(p, dec)
         item = label_of(p)
         try:
+            p = resolve(p, dec)
             msg, rows = apply_one(p, dec, dry)
             if dry:
                 results.append({"item": item, "kind": p["kind"], "status": "planned", "msg": msg, "rows": rows})

@@ -35,3 +35,11 @@ Update 2026-12-04: UI access and apply
 - Token gate: data/review_token (gitignored). Visit http://HOST:8765/?t=TOKEN once (HOST is the machine running the app); a cookie keeps the session.
 - UI now has Preview apply and Apply approved (confirm dialog). Both call apply.run() in apply.py, the same path as the CLI.
 - Tested: 403 without token, 200 with token, preview runs. No CRM writes yet; nothing approved.
+
+Update 2026-12-04: UI v3
+- Confident matches are no longer shown. The matcher still writes them to proposals.json; apply ignores any decision on them.
+- Styling copied from the CRM itself (blue topbar, light grey background, system sans-serif, pill statuses). The earlier green/gold palette came from the public Bellhaven site, which was the wrong reference.
+- Accept applies the proposal as written. Corrections typed on the same form replace proposed values.
+- Reject requires a resolution from the list for that kind, a note, and any values the option needs (resolutions.py). Each record in a duplicate pair is decided separately.
+- Not on website: accept only sets Needs Review. Close (Inactive), move (new parent ID) and keep are explicit rejection options. Nothing is closed or moved automatically.
+- Decisions made before this version may have no resolution. They show as Needs correction and apply skips them until corrected.
