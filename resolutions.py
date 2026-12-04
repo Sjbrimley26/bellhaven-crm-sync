@@ -89,9 +89,16 @@ OPTIONS = {
     ],
 }
 OPTIONS["fix_contact"] = [
-    _opt("keep_contact", "Keep the CRM phone and care type (no CRM change)", lambda p, e: {}, note=True),
+    _opt("keep_contact", "Keep the CRM care type (no CRM change)", lambda p, e: {}, note=True),
     _opt("other_fields", "Set other values (enter them under Corrections)",
          lambda p, e: _corrections(p, e), needs=EDITABLE_FIELDS, any_of=True),
+]
+OPTIONS["phone_followup"] = [
+    _opt("keep_phone", "Keep the CRM phone (no CRM change)", lambda p, e: {}, note=True),
+    _opt("website_phone", "Use the phone number from the website",
+         lambda p, e: {"phone": (p.get("evidence") or {})["website_phone"]}, note=True),
+    _opt("verified", "Use a verified number (enter it under Corrections)",
+         lambda p, e: {"phone": e["phone"]}, needs=["phone"], note=True),
 ]
 # fix_parent kinds share one set of options
 _parent_opts = [

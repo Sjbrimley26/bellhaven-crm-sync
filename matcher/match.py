@@ -58,6 +58,11 @@ NAME_STOP = {"bellhaven", "of", "at", "the", "and", "senior", "living", "parent"
              "meadows", "crossings", "arbors", "&", "("}
 
 
+PHONE_REASON = ("Phone differs from the website, and the data cannot show which number is correct. "
+                "Nothing is written automatically. Accepting records the follow-up with no CRM change; "
+                "Reject to keep the CRM number, use the website's, or enter a verified one.")
+
+
 def norm_street(s: str) -> str:
     toks = re.sub(r"[^a-z0-9 ]", " ", (s or "").lower()).split()
     return " ".join(ABBR.get(t, t) for t in toks)
@@ -76,10 +81,10 @@ def digits(s: str) -> str:
     return re.sub(r"\D", "", s or "")
 
 
-# CRM and website use different names for the same services. ASSUMPTION to confirm
-# with the client: treat these pairs as equal so they are not flagged as errors.
-CARE_SYNONYMS = {"skilled nursing": "short-term rehabilitation & nursing",
-                 "memory care": "memory support"}
+# CRM and website use different names for the same service. Confirmed by the
+# client: Memory Care and Memory Support are equivalent. Skilled Nursing is NOT
+# treated as equal to Short-Term Rehabilitation & Nursing (it may not include rehab).
+CARE_SYNONYMS = {"memory care": "memory support"}
 
 
 def care_set(s) -> set[str]:
@@ -192,9 +197,10 @@ def build_proposals(locs: list[dict], crm: list[dict]) -> list[dict]:
             continue
 
         # Matched on address: compare parent, name, phone and care type.
+        # Phone differences are never written automatically: which number is right
+        # cannot be determined from the data, so they go to a human (phone_followup).
         contact: dict = {}
-        if digits(acct.get("phone")) != digits(loc["phone"]):
-            contact["phone"] = loc["phone"]
+        phone_differs = digits(acct.get("phone")) != digits(loc["phone"])
         if care_set(acct.get("care_type")) != care_set(loc["care_offerings"]):
             contact["care_type"] = ", ".join(loc["care_offerings"])
         name_diff = acct["name"].strip() != loc["name"].strip()
@@ -221,6 +227,8 @@ def build_proposals(locs: list[dict], crm: list[dict]) -> list[dict]:
                 kind = "fix_name"
             elif contact:
                 kind = "fix_contact"
+            elif phone_differs:
+                kind = "phone_followup"
             else:
                 kind = "confident"
 
@@ -233,13 +241,20 @@ def build_proposals(locs: list[dict], crm: list[dict]) -> list[dict]:
                       "the name matches the website name exactly; phone and care type match the website. No changes proposed.")
         else:
             diffs = [x for x, on in [("name", name_diff), ("parent", parent_diff),
-                                     ("phone", "phone" in contact), ("care type", "care_type" in contact)] if on]
+                                     ("care type", "care_type" in contact)] if on]
             reason = "Matched on address (street and zip). Differences: " + ", ".join(diffs) + "."
+            if kind == "phone_followup":
+                reason = PHONE_REASON
             if kind == "chow":
                 reason = ("Matched on address, but the account is under another parent with revenue and AR both above zero, "
                           "so the billing rule applies: create a new account under Bellhaven and point this one at it.")
+        if phone_differs and kind not in ("chow", "phone_followup"):
+            reason += " The phone also differs from the website; it is a separate follow-up item."
         proposals.append({"kind": kind, "location": loc["slug"], "account_id": acct["account_id"],
                           "evidence": evidence, "changes": changes, "create": create, "reason": reason})
+        if phone_differs and kind not in ("chow", "phone_followup"):
+            proposals.append({"kind": "phone_followup", "location": loc["slug"], "account_id": acct["account_id"],
+                              "evidence": dict(evidence), "changes": {}, "create": None, "reason": PHONE_REASON})
 
     # Orphans: Bellhaven-parented, active, with no website location.
     for a in crm:

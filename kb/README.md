@@ -49,7 +49,8 @@ Update 2026-12-04: v4 (review of 18:40 applied)
 - Proposal keys ignore note text. A decision records the proposal it was made on (decided_on). On re-run, match.py keeps a decision only if its proposal is unchanged. Otherwise the decision moves to data/superseded.json and the item returns for review.
 - Retired accounts (already a duplicate or a CHOW target) are never matched again.
 - Name comparison is exact: any difference from the website name is a rename.
-- Phone and care type are compared. Care-type synonyms (Skilled Nursing = Short-Term Rehabilitation & Nursing; Memory Care = Memory Support) are an ASSUMPTION to confirm with the client.
+- Phone and care type are compared. Confirmed by the client: Memory Care = Memory Support. Skilled Nursing is NOT equal to Short-Term Rehabilitation & Nursing.
+- Phone differences are never written automatically. Each one is its own phone_followup item (no CRM change on accept; reject to keep the CRM number, use the website's, or enter a verified one).
 - Accept applies the fix for review_duplicate (mark Inactive, point at the Bellhaven record) and review_fuzzy (set name and billing address to the website's). Orphans: accept only flags Needs Review.
 - Billing rule is checked against live CRM figures before any parent change; the Sandusky move is refused.
 - Store lock (fcntl) shared by the UI, apply and matcher. Origin check on POSTs. Redirects limited to paths on this site. Correction values validated.
