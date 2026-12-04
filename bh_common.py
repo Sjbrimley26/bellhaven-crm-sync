@@ -32,7 +32,7 @@ def token() -> str:
         for line in env.read_text().splitlines():
             if line.startswith("BH_CRM_TOKEN="):
                 return line.split("=", 1)[1].strip()
-    raise SystemExit("no BH_CRM_TOKEN in env or .env")
+    raise RuntimeError("no BH_CRM_TOKEN in env or .env (copy .env.example to .env)")
 
 
 def _call(method: str, path: str, body: dict | None = None) -> dict:

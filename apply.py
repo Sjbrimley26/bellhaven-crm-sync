@@ -1,16 +1,14 @@
-#!/usr/bin/env python3
+from __future__ import annotations
+
 """Apply approved proposals to the CRM. Only approved items are written.
 
-Usage:
-  python3 apply.py --dry-run     print the plan for approved items, no writes
-  python3 apply.py               apply approved items that have not been applied
+CLI:  python3 apply.py --dry-run   (plan, no writes)
+      python3 apply.py             (apply approved, not yet applied)
+The review UI calls run() too, so both paths behave the same.
 
-Idempotent: an item with applied_at set is skipped. A created account's id is
-stored before its pointer is written, so a crash between the two steps does not
-create a second account. Each write is verified by re-reading the record.
+Idempotent: applied items are skipped. A created account's id is stored before
+its pointer is written. Each write is verified by re-reading the record.
 """
-
-from __future__ import annotations
 import datetime as dt
 import json
 import sys
@@ -18,20 +16,41 @@ import sys
 from bh_common import (PROPOSALS, create_account, get_account, load_decisions,
                        patch_account, save_decisions)
 
+ALL: dict = {}
+
 
 def now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
-def check_fields(acct: dict, fields: dict) -> list[str]:
-    return [f"{k}: want {v!r} got {acct.get(k)!r}" for k, v in fields.items() if acct.get(k) != v]
+def effective(p: dict, dec: dict) -> dict:
+    """Proposal with the reviewer's edits laid over the proposed changes."""
+    edits = dec.get("edits") or {}
+    if not edits:
+        return p
+    return {**p, "changes": {**(p.get("changes") or {}), **edits}}
 
 
-def apply_one(p: dict, dec: dict, dry: bool) -> str:
+def label_of(p: dict) -> str:
+    ev = p.get("evidence") or {}
+    return ev.get("website_name") or ev.get("crm_name") or p.get("account_id") or "?"
+
+
+def _verify(account_id: str, fields: dict) -> None:
+    acct = get_account(account_id)
+    bad = [f"{k}: want {v!r} got {acct.get(k)!r}" for k, v in fields.items() if acct.get(k) != v]
+    if bad:
+        raise RuntimeError("verify failed: " + "; ".join(bad))
+
+
+def apply_one(p: dict, dec: dict, dry: bool) -> tuple[str, list[dict]]:
     kind = p["kind"]
     if kind == "chow":
+        old = get_account(p["account_id"]).get("chow_current_account")
+        rows = [{"field": "CHOW pointer", "old": old or "(none)",
+                 "new": dec.get("new_account_id") or "new account (created on apply)"}]
         if dry:
-            return "would create new account, then set chow_current_account on " + p["account_id"]
+            return "create new account under Bellhaven; point old account at it", rows
         new_id = dec.get("new_account_id")
         if not new_id:
             created = create_account(p["create"])
@@ -41,47 +60,44 @@ def apply_one(p: dict, dec: dict, dry: bool) -> str:
             dec["new_account_id"] = new_id
             save_decisions(ALL)  # persist before the pointer write
         patch_account(p["account_id"], {"chow_current_account": new_id})
-        bad = check_fields(get_account(p["account_id"]), {"chow_current_account": new_id})
-        if bad:
-            raise RuntimeError("verify failed: " + "; ".join(bad))
-        return f"created {new_id}; chow pointer set on {p['account_id']}"
+        _verify(p["account_id"], {"chow_current_account": new_id})
+        return f"created {new_id}; CHOW pointer set", rows
 
     if kind == "no_account":
+        rows = [{"field": k, "old": "(no account)", "new": v} for k, v in p["create"].items()]
         if dry:
-            return "would create " + p["create"]["name"]
+            return "create account", rows
         if dec.get("new_account_id"):
-            return f"already created {dec['new_account_id']}"
+            return f"already created {dec['new_account_id']}", rows
         created = create_account(p["create"])
         new_id = created.get("account_id") or created.get("id")
         if not new_id:
             raise RuntimeError(f"create returned no id: {created}")
         dec["new_account_id"] = new_id
         save_decisions(ALL)
-        bad = check_fields(get_account(new_id), {k: v for k, v in p["create"].items() if k in ("name", "parent_id", "status")})
-        if bad:
-            raise RuntimeError("verify failed: " + "; ".join(bad))
-        return f"created {new_id}"
+        _verify(new_id, {k: v for k, v in p["create"].items() if k in ("name", "parent_id", "status")})
+        return f"created {new_id}", rows
 
     fields = p.get("changes") or {}
     if any(isinstance(v, str) and v.startswith("PENDING") for v in fields.values()):
         raise RuntimeError("placeholder value in changes; refusing to write")
     if not fields:
-        return "no field changes"
+        return "no field changes", []
+    acct = get_account(p["account_id"])
+    rows = [{"field": k, "old": acct.get(k), "new": v} for k, v in fields.items()]
     if dry:
-        return f"would PATCH {p['account_id']} {json.dumps(fields)}"
+        return "update fields", rows
     patch_account(p["account_id"], fields)
-    bad = check_fields(get_account(p["account_id"]), fields)
-    if bad:
-        raise RuntimeError("verify failed: " + "; ".join(bad))
-    return f"patched {p['account_id']}: " + ", ".join(fields)
+    _verify(p["account_id"], fields)
+    return "updated", rows
 
 
-def run(dry: bool) -> tuple[list[str], dict]:
-    """Apply approved items (or plan them when dry). Returns (log lines, counts)."""
+def run(dry: bool) -> tuple[list[dict], dict]:
+    """Plan (dry) or apply approved items. Returns (results, counts)."""
     global ALL
     proposals = {p["key"]: p for p in json.loads(PROPOSALS.read_text())}
     ALL = load_decisions()
-    lines: list[str] = []
+    results: list[dict] = []
     counts = {"applied": 0, "failed": 0, "skipped": 0, "planned": 0}
     for key, dec in list(ALL.items()):
         if dec.get("decision") != "approved":
@@ -94,30 +110,33 @@ def run(dry: bool) -> tuple[list[str], dict]:
             dec["result"] = "stale: proposal no longer produced; re-review"
             counts["skipped"] += 1
             continue
-        where = p["location"] or p["account_id"]
+        p = effective(p, dec)
+        item = label_of(p)
         try:
-            msg = apply_one(p, dec, dry)
+            msg, rows = apply_one(p, dec, dry)
             if dry:
-                lines.append(f"[plan] {where} ({p['kind']}): {msg}")
+                results.append({"item": item, "kind": p["kind"], "status": "planned", "msg": msg, "rows": rows})
                 counts["planned"] += 1
                 continue
             dec["applied_at"] = now()
             dec["result"] = msg
             counts["applied"] += 1
-            lines.append(f"ok   {where}: {msg}")
+            results.append({"item": item, "kind": p["kind"], "status": "updated", "msg": msg, "rows": rows})
         except Exception as exc:  # keep going; record the failure
             dec["result"] = f"error: {exc}"
             counts["failed"] += 1
-            lines.append(f"ERR  {where}: {exc}")
+            results.append({"item": item, "kind": p["kind"], "status": "error", "msg": str(exc), "rows": []})
         if not dry:
             save_decisions(ALL)
-    return lines, counts
+    return results, counts
 
 
 def main() -> None:
-    dry = "--dry-run" in sys.argv
-    lines, counts = run(dry)
-    print("\n".join(lines))
+    results, counts = run("--dry-run" in sys.argv)
+    for r in results:
+        print(f"{r['status']:8} {r['item']} ({r['kind']}): {r['msg']}")
+        for row in r["rows"]:
+            print(f"           {row['field']}: {row['old']} -> {row['new']}")
     print(counts)
 
 

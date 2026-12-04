@@ -190,7 +190,11 @@ def main() -> None:
                                        "crm_status": acct["status"], "lifetime_revenue": acct["lifetime_revenue"],
                                        "outstanding_ar": acct["outstanding_ar"]},
                           "changes": changes, "create": create,
-                          "reason": "Matched on address; " + ("no field changes needed." if kind == "confident" else "field differences found.")})
+                          "reason": (
+                              "Confident: street and zip match the CRM billing address exactly ("
+                              + (evidence.get("match_basis") or "address")
+                              + "); parent is already the Bellhaven parent; name matches the website name after normalising case, punctuation, and abbreviations; no field differences found."
+                              if kind == "confident" else "Matched on address; field differences found.")})
 
     # Orphans: Bellhaven-parented accounts with no matched location.
     for a in crm:
