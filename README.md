@@ -11,10 +11,10 @@ Scrapes the Bellhaven website, matches each location to a CRM sandbox account, p
 ## Pipeline
 
     ./run_daily.sh                 # scrape the website, then build data/proposals.json (read only)
-    python3 review/review_app.py   # review UI at http://127.0.0.1:8765/?t=TOKEN
+    python3 review/review_app.py   # review UI on port 8765; open http://<this-machine>:8765/?t=TOKEN
 
 The token for the review page is written to `data/review_token` on first start. Open the printed URL once.
-Windows: run the two commands from Git Bash, or use `python` in place of `python3` and run `scraper\scrape.py` then `matcher\match.py`.
+Windows: run the same steps with `python` in place of `python3` and backslashes in the paths: `scraper\scrape.py`, `crm_pull.py`, `matcher\match.py`.
 
 In the review page:
 - Approve or Reject each proposal. Nothing writes to the CRM from this step.
@@ -31,7 +31,7 @@ CLI alternative: `python3 apply.py --dry-run`, then `python3 apply.py`. The CLI 
 - `apply.py`: approved items only, idempotent, verified by re-read.
 - `bh_common.py`: CRM client, proposal keys, decision store.
 - `kb/README.md`: rules applied (billing SOP, duplicates, orphans) and the probed API fields.
-- `cron/bellhaven.cron`: daily refresh (see the comment for the path to replace).
+- `cron/bellhaven.cron`: optional daily refresh. Scheduling is manual by choice; the example assumes the host clock is UTC.
 
 ## Generated state (gitignored)
 

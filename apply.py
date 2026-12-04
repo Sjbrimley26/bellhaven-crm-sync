@@ -16,6 +16,7 @@ import sys
 from bh_common import (PROPOSALS, create_account, get_account, load_decisions,
                        patch_account, save_decisions)
 from resolutions import resolve
+from bh_common import store_lock
 
 ALL: dict = {}
 
@@ -78,7 +79,12 @@ def apply_one(p: dict, dec: dict, dry: bool) -> tuple[str, list[dict]]:
         if p["kind"] == "resolved":
             return "recorded, no CRM change: " + p.get("resolution_label", ""), []
         return "no field changes", []
-    acct = get_account(p["account_id"])
+    acct = get_account(p["account_id"])  # live read: the billing rule uses current figures
+    fields = {k: v for k, v in fields.items() if str(acct.get(k) or "") != str(v or "")}  # drop no-ops
+    if "parent_id" in fields and fields["parent_id"] != acct.get("parent_id"):
+        if (acct.get("lifetime_revenue") or 0) > 0 and (acct.get("outstanding_ar") or 0) > 0:
+            raise RuntimeError("billing rule: revenue and AR are both above zero, so this account "
+                               "cannot be re-parented. Close it, keep it, or create a new account and point this one at it.")
     rows = [{"field": k, "old": acct.get(k), "new": v} for k, v in fields.items()]
     if dry:
         return "update fields", rows
@@ -88,7 +94,12 @@ def apply_one(p: dict, dec: dict, dry: bool) -> tuple[str, list[dict]]:
 
 
 def run(dry: bool) -> tuple[list[dict], dict]:
-    """Plan (dry) or apply approved items. Returns (results, counts)."""
+    """Plan (dry) or apply approved items. Holds the store lock for the whole run."""
+    with store_lock():
+        return _run(dry)
+
+
+def _run(dry: bool) -> tuple[list[dict], dict]:
     global ALL
     proposals = {p["key"]: p for p in json.loads(PROPOSALS.read_text())}
     ALL = load_decisions()

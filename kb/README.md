@@ -43,3 +43,13 @@ Update 2026-12-04: UI v3
 - Reject requires a resolution from the list for that kind, a note, and any values the option needs (resolutions.py). Each record in a duplicate pair is decided separately.
 - Not on website: accept only sets Needs Review. Close (Inactive), move (new parent ID) and keep are explicit rejection options. Nothing is closed or moved automatically.
 - Decisions made before this version may have no resolution. They show as Needs correction and apply skips them until corrected.
+
+Update 2026-12-04: v4 (review of 18:40 applied)
+- Scrape and CRM pull write sorted output atomically. Two runs produce identical files (sha256 checked).
+- Proposal keys ignore note text. A decision records the proposal it was made on (decided_on). On re-run, match.py keeps a decision only if its proposal is unchanged. Otherwise the decision moves to data/superseded.json and the item returns for review.
+- Retired accounts (already a duplicate or a CHOW target) are never matched again.
+- Name comparison is exact: any difference from the website name is a rename.
+- Phone and care type are compared. Care-type synonyms (Skilled Nursing = Short-Term Rehabilitation & Nursing; Memory Care = Memory Support) are an ASSUMPTION to confirm with the client.
+- Accept applies the fix for review_duplicate (mark Inactive, point at the Bellhaven record) and review_fuzzy (set name and billing address to the website's). Orphans: accept only flags Needs Review.
+- Billing rule is checked against live CRM figures before any parent change; the Sandusky move is refused.
+- Store lock (fcntl) shared by the UI, apply and matcher. Origin check on POSTs. Redirects limited to paths on this site. Correction values validated.

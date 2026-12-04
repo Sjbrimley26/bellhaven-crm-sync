@@ -14,15 +14,17 @@ import datetime as dt
 import html
 import json
 import os
+import re
 import secrets
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from bh_common import BELLHAVEN_PARENT_ID, DATA, PROPOSALS, load_decisions, save_decisions  # noqa: E402
+from bh_common import (BELLHAVEN_PARENT_ID, DATA, PROPOSALS, load_decisions, proposal_content,  # noqa: E402
+                       save_decisions, store_lock)
 import apply as applier  # noqa: E402
 from resolutions import EDITABLE_FIELDS, options_for, validate_reject  # noqa: E402
 
@@ -43,6 +45,7 @@ FIELD_LABELS = {
     "website_care": "Website care types", "crm_name": "CRM account name", "crm_parent": "CRM parent",
     "crm_billing": "CRM billing address", "crm_status": "CRM status", "lifetime_revenue": "Lifetime revenue",
     "outstanding_ar": "Outstanding AR", "match_basis": "How it matched", "fuzzy": "Fuzzy match",
+    "crm_phone": "CRM phone", "website_phone": "Website phone", "crm_care_type": "CRM care type",
 }
 CORRECTION_LABELS = {
     "name": "Account name", "parent_id": "Parent account ID", "status": "Status (Active / Inactive / Needs Review)",
@@ -60,6 +63,7 @@ KIND_LABELS = {
     "duplicate": "Duplicate account",
     "review_duplicate": "Possible duplicate (other operator)",
     "review_fuzzy": "Possible match (address differs)",
+    "fix_contact": "Phone or care type differs",
     "orphan": "Not on the website (Bellhaven account)",
     "no_account": "Missing from CRM (create)",
     "resolved": "Reviewer correction",
@@ -71,11 +75,39 @@ KIND_NOTE = {
     "fix_parent_fix_name": "The name differs and the account is not under Bellhaven. Proposed: rename it and move it under Bellhaven.",
     "chow": "Revenue and AR are both above zero, so the account is not re-parented. Proposed: create a new account under Bellhaven, then point this account at it.",
     "duplicate": "A second CRM account at the same address as the surviving account. Proposed: mark it a duplicate and set it Inactive. Nothing is deleted.",
-    "review_duplicate": "Same address as a Bellhaven record, but this account sits under another operator. Decide whether it is a duplicate or the address is wrong. Each record in the pair gets its own decision.",
+    "review_duplicate": "Same address as a Bellhaven record, but this account sits under another operator. Accepting marks it a duplicate of that record and Inactive. Reject if it is a separate facility or the address is wrong.",
     "review_fuzzy": "The name and city match, but the CRM address differs from the website. Decide whether this is the same facility.",
+    "fix_contact": "The name and parent are right, but the phone or care type differs from the website. Proposed: update the phone or care type to the website's.",
     "orphan": "Under the Bellhaven parent but not on the Bellhaven website. Accepting only flags it Needs Review. Nothing is closed or moved automatically. To close or move it, reject and choose the option.",
     "no_account": "A website location with no CRM account. Proposed: create it under Bellhaven.",
 }
+
+
+STATUS_VALUES = {"Active", "Inactive", "Needs Review"}
+
+
+def validate_corrections(e: dict) -> str | None:
+    if "status" in e and e["status"] not in STATUS_VALUES:
+        return "Status must be Active, Inactive, or Needs Review."
+    if "billing_state" in e and not re.fullmatch(r"[A-Z]{2}", e["billing_state"]):
+        return "Billing state must be two capital letters, e.g. OH."
+    if "billing_zip" in e and not re.fullmatch(r"\d{5}", e["billing_zip"]):
+        return "Billing zip must be five digits."
+    if "phone" in e and not re.fullmatch(r"[0-9()+\-. ext]{7,}", e["phone"]):
+        return "That phone number does not look valid."
+    for k in ("parent_id", "duplicate_of_account", "chow_current_account"):
+        if k in e and e[k] not in NAMES and e[k] != BELLHAVEN_PARENT_ID:
+            return f"{CORRECTION_LABELS.get(k, k)}: no CRM account has ID {e[k]}."
+    return None
+
+
+def safe_path(x: str, default: str) -> str:
+    """Redirect targets must be paths on this site."""
+    return x if x.startswith("/") and not x.startswith("//") else default
+
+
+def with_err(url: str, msg: str) -> str:
+    return f"{url}{'&' if '?' in url else '?'}err={quote(msg)}"
 
 
 def _names() -> dict:
@@ -209,7 +241,7 @@ label.lab { display: block; font-size: 11px; text-transform: uppercase; letter-s
 def evidence_block(p: dict) -> str:
     e = p.get("evidence") or {}
     rows = []
-    for k in ("website_name", "website_address", "website_care", "website_url", "crm_name", "crm_parent",
+    for k in ("website_name", "website_address", "website_care", "website_phone", "website_url", "crm_name", "crm_parent", "crm_phone", "crm_care_type",
               "crm_billing", "crm_status", "lifetime_revenue", "outstanding_ar", "match_basis", "survivor_name"):
         if k in e and e[k] not in (None, "", []):
             val = f"{e['survivor_name']} ({e['survivor_account_id']})" if k == "survivor_name" and "survivor_account_id" in e else show(k, e[k])
@@ -392,7 +424,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorised(self, qs: dict) -> bool:
         tok = get_token()
-        if qs.get("t", [""])[0] == tok:
+        if secrets.compare_digest(qs.get("t", [""])[0], tok):
             return True
         for part in self.headers.get("Cookie", "").split(";"):
             k, _, v = part.strip().partition("=")
@@ -438,6 +470,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path, _, query = self.path.partition("?")
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host"):
+            self._send(403, "<p>cross-site request refused</p>")
+            return
         if not self._authorised(parse_qs(query)):
             self._send(403, "<p>forbidden</p>")
             return
@@ -447,41 +483,40 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/save":
             key = g("key")
             decision = g("decision")
-            here, nxt = g("here") or "/wizard", g("next") or "/wizard"
+            here = safe_path(g("here"), "/wizard")
+            nxt = safe_path(g("next"), "/wizard")
             props = {p["key"]: p for p in load_proposals()}
-            if key in props and decision == "" :
-                sep = "&" if "?" in here else "?"
-                self._redirect(f"{here}{sep}err={quote('Choose Accept or Reject first.')}")
+            if key in props and decision == "":
+                self._redirect(with_err(here, "Choose Accept or Reject first."))
                 return
             if key not in props or decision not in ("approved", "rejected", "clear"):
                 self._send(400, "<p>unknown proposal or decision</p>")
                 return
             p = props[key]
-            d = load_decisions()
-            rec = d.get(key, {})
-            if rec.get("applied_at"):
-                self._redirect(f"{here}{'&' if '?' in here else '?'}err={quote('Already applied; this decision cannot be changed here.')}")
-                return
-            if decision == "clear":
-                d[key] = {k: v for k, v in rec.items() if k in ("applied_at", "result", "new_account_id")}
-                save_decisions(d)
-                self._redirect(here)
-                return
-            # Accepting takes no note or corrections; only rejections record them.
-            edits = {k: form[k][0].strip() for k in EDITABLE_FIELDS if k in form and form[k][0].strip()} if decision == "rejected" else {}
-            new = {"edits": edits, "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
-            if decision == "rejected":
-                code, note = g("resolution"), g("reviewer_note").strip()
-                error = validate_reject(p, code, note, edits)
-                if error:
-                    sep = "&" if "?" in here else "?"
-                    self._redirect(f"{here}{sep}err={quote(error)}")
+            with store_lock():
+                d = load_decisions()
+                rec = d.get(key, {})
+                keep = {k: v for k, v in rec.items() if k in ("applied_at", "result", "new_account_id")}
+                if rec.get("applied_at"):
+                    self._redirect(with_err(here, "Already applied; this decision cannot be changed here."))
                     return
-                new.update({"decision": "rejected", "resolution": code, "reviewer_note": note})
-            else:
-                new["decision"] = "approved"
-            d[key] = {**{k: v for k, v in rec.items() if k in ("applied_at", "result", "new_account_id")}, **new}
-            save_decisions(d)
+                if decision == "clear":
+                    d[key] = keep
+                    save_decisions(d)
+                    self._redirect(here)
+                    return
+                new = {"decision": "approved", "decided_on": proposal_content(p),
+                       "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+                if decision == "rejected":
+                    edits = {k: form[k][0].strip() for k in EDITABLE_FIELDS if k in form and form[k][0].strip()}
+                    code, note = g("resolution"), g("reviewer_note").strip()
+                    error = validate_reject(p, code, note, edits) or validate_corrections(edits)
+                    if error:
+                        self._redirect(with_err(here, error))
+                        return
+                    new.update({"decision": "rejected", "resolution": code, "reviewer_note": note, "edits": edits})
+                d[key] = {**keep, **new}
+                save_decisions(d)
             self._redirect(nxt)
             return
 

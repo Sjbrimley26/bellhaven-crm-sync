@@ -62,10 +62,11 @@ OPTIONS = {
              needs=["duplicate_of_account"]),
     ],
     "review_duplicate": [
-        _opt("dup", "Duplicate of the Bellhaven record: mark Inactive and point it at that record",
-             lambda p, e: {"duplicate_of_account": _survivor(p), "status": "Inactive"}, note=True),
         _opt("separate", "Separate facility: keep Active (no duplicate flag)",
              lambda p, e: {"status": "Active"}, note=True),
+        _opt("dup_other", "Duplicate of a different record (enter its account ID under Corrections)",
+             lambda p, e: {"duplicate_of_account": e["duplicate_of_account"], "status": "Inactive"},
+             needs=["duplicate_of_account"], note=True),
         _opt("wrong_address", "This account's address is wrong: set the correct billing address and keep Active",
              lambda p, e: {"status": "Active", **{k: e[k] for k in BILLING}}, needs=BILLING, note=True),
     ],
@@ -87,6 +88,11 @@ OPTIONS = {
         _opt("skip", "Do not create this location (no CRM change)", lambda p, e: None, note=True),
     ],
 }
+OPTIONS["fix_contact"] = [
+    _opt("keep_contact", "Keep the CRM phone and care type (no CRM change)", lambda p, e: {}, note=True),
+    _opt("other_fields", "Set other values (enter them under Corrections)",
+         lambda p, e: _corrections(p, e), needs=EDITABLE_FIELDS, any_of=True),
+]
 # fix_parent kinds share one set of options
 _parent_opts = [
     _opt("keep_parent", "Leave the account where it is (no CRM change)", lambda p, e: {}, note=True),

@@ -105,11 +105,13 @@ def main() -> None:
     slugs = listing_slugs()
     print(f"listing links: {len(slugs)}")
     recs = []
-    for s in slugs:
+    for s in sorted(slugs):  # sorted so repeated runs write identical files
         recs.append(parse_detail(s, fetch(f"{BASE}/communities/{s}")))
         time.sleep(0.2)
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps(recs, indent=2))
+    tmp = OUT.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(recs, indent=2, sort_keys=True))
+    tmp.replace(OUT)  # atomic: the review UI never reads a half-written file
     warn = [r for r in recs if r["parse_warnings"]]
     print(f"wrote {len(recs)} locations to {OUT}; with warnings: {len(warn)}")
     for r in warn:
