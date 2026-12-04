@@ -1,0 +1,3 @@
+# Daily refresh (07:15 UTC). Replace /PATH/TO/bellhaven-crm-exercise with your clone path.
+# Install: crontab -l | cat - cron/bellhaven.cron | crontab -
+15 7 * * * /PATH/TO/bellhaven-crm-exercise/run_daily.sh >> /PATH/TO/bellhaven-crm-exercise/logs/daily.log 2>&1
